@@ -109,7 +109,9 @@ curl -s localhost:8000/healthz
 curl -s localhost:8000/v1/tenants/green_valley/datasets/students/versions
 # 401 application/problem+json: "Send your school group's API key in the X-Api-Key header."
 
-curl -s -H "X-Api-Key: sr_live_2b81d4a6f0" localhost:8000/v1/tenants/green_valley/datasets/students/versions
+# Read a key from seed/tenants.json instead of pasting it
+SR_KEY=$(node -p 'Object.keys(require("./seed/tenants.json")).find(k => require("./seed/tenants.json")[k] === "sunrise")')
+curl -s -H "X-Api-Key: $SR_KEY" localhost:8000/v1/tenants/green_valley/datasets/students/versions
 # 404: Sunrise's key never sees Green Valley, not even that it exists
 ```
 
@@ -213,12 +215,9 @@ make seed-term2    # term 2: 10,000 more Green Valley marks + 50 new students
 | sunrise | attendance | 90,000 | Sunrise Attendance Jun-Nov.csv |
 | sunrise | exam_marks | 8,640 | Sunrise Results.xlsx |
 
-| School group | API key (`X-Api-Key`) |
-|---|---|
-| green_valley | `gv_live_7f3a9c51e2` |
-| sunrise | `sr_live_2b81d4a6f0` |
+The API key for each school group is in `seed/tenants.json` (key → group). Send it in the `X-Api-Key` header. These are the starter kit's **test keys** for made-up data. Real keys never go in the repository: they would be issued per environment and loaded the same way from a file or secret store kept outside git.
 
-`make seed` registers these keys. To add a school group, add it to a JSON file shaped like `seed/tenants.json` and run `node scripts/load-api-keys.js path/to/keys.json`.
+`make seed` registers the keys from that file, storing only SHA-256 hashes. To add a school group, add it to a JSON file shaped like `seed/tenants.json` and run `node scripts/load-api-keys.js path/to/keys.json`.
 
 Public test cycle: load term 1, run the tests, `make seed-term2`, run them again. Tests marked `term1` are skipped once term 2 is loaded; `term2` tests run only after it.
 
