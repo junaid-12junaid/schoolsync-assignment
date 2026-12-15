@@ -29,6 +29,8 @@ School groups send data in their own shapes. An AI suggests a table design for e
 ## Consequences
 
 - **Stack risk, accepted knowingly.** The brief says Python 3.11+ and FastAPI and that the stack can't change. We chose Node.js to deliver a safer, better-tested slice in 72 hours. The rules are plain functions with no framework code, so they port line for line to Python, and the database design and SQL carry over unchanged. The seed loader and public tests still run in Python, as given.
-- Casting logic exists twice: in JS for the checks and in SQL for the build. A parity test runs the same values through both (Day 2).
+- Casting logic exists twice: in JS for the checks and in SQL functions (`ss_cast_*`, in a migration) for the build. `test/db/casting-parity.test.js` runs the same values through both, including Unicode whitespace and non-ASCII digits.
+- A build is one transaction: readers see the old build until it commits, and a failure changes nothing. The cost is that a very large build holds one long transaction; at 10× the data we would build in batches into the staging table and keep only the swap transactional.
+- Clean-row JSON is produced by PostgreSQL (`json_build_object`), so `NUMERIC` and `BIGINT` values reach clients exactly, never through a JavaScript float.
 - Clean tables pile up over time (one per version). At 50 tenants this needs a retention policy for old versions, and a separate schema for the largest tenants.
 - Tenant isolation depends on every repository query taking `req.tenantId`. Row-level security would be the second line of defence.

@@ -24,6 +24,7 @@ function load() {
     host: process.env.HOST || '0.0.0.0',
     logLevel: process.env.LOG_LEVEL || 'info',
     dbPoolSize: integer('DB_POOL_SIZE', 10),
+    buildWorkers: integer('BUILD_WORKERS', 2),
   });
 }
 

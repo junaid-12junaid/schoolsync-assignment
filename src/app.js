@@ -6,8 +6,15 @@
 const express = require('express');
 const { requestContext, tenantScope, errorHandler } = require('./http/middleware');
 const { notFound } = require('./http/problem');
+const { tenantRoutes } = require('./http/routes');
 
-function createApp({ db, logger }) {
+/**
+ * @param {object} deps
+ * @param {import('pg').Pool} deps.db
+ * @param {import('pino').Logger} deps.logger
+ * @param {{kick: () => void}} [deps.jobs] the build job runner; without one, queued builds wait for a worker
+ */
+function createApp({ db, logger, jobs }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('etag', false);
@@ -20,9 +27,7 @@ function createApp({ db, logger }) {
   });
 
   // Everything under /v1/tenants/{tenant} is scoped to the caller's school group, in one place.
-  const tenantRouter = express.Router({ mergeParams: true });
-  // Day 2: suggestions, versions, builds, jobs, rows, rejected and joins routes mount here.
-  app.use('/v1/tenants/:tenant', tenantScope(db), tenantRouter);
+  app.use('/v1/tenants/:tenant', tenantScope(db), tenantRoutes({ db, jobs }));
 
   app.use((req, res, next) => next(notFound('There is no such endpoint. See openapi.yaml for the API.')));
   app.use(errorHandler());

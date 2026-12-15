@@ -46,14 +46,24 @@ describe('migrations', () => {
       `SELECT table_schema || '.' || table_name AS t FROM information_schema.tables
        WHERE table_schema IN ('public', 'clean') ORDER BY 1`,
     )).rows.map((r) => r.t);
-    const expected = ['public.api_keys', 'public.build_jobs', 'public.clean_builds', 'public.dataset_versions',
+    const first = ['public.api_keys', 'public.build_jobs', 'public.clean_builds', 'public.dataset_versions',
       'public.datasets', 'public.pgmigrations', 'public.raw_records', 'public.rejected_values',
       'public.suggestions', 'public.tenants'];
+    const expected = [...first, 'public.activations'].sort();
+    const functions = async () => (await db.query(
+      "SELECT proname FROM pg_proc WHERE proname LIKE 'ss\\_%' ORDER BY 1",
+    )).rows.map((r) => r.proname);
+    const castFunctions = ['ss_cast_boolean', 'ss_cast_date', 'ss_cast_decimal', 'ss_cast_integer', 'ss_trim', 'ss_value'];
     assert.deepEqual(await tables(), expected);
+    assert.deepEqual(await functions(), castFunctions);
+    await migrate(testDatabaseUrl(), 'down');
+    assert.deepEqual(await tables(), first);
+    assert.deepEqual(await functions(), []);
     await migrate(testDatabaseUrl(), 'down');
     assert.deepEqual(await tables(), ['public.pgmigrations', 'public.raw_records']);
     await migrate(testDatabaseUrl(), 'up');
     assert.deepEqual(await tables(), expected);
+    assert.deepEqual(await functions(), castFunctions);
   });
 
   it('create raw_records exactly as the seed loader does, so the loader still works afterwards', async () => {

@@ -29,20 +29,23 @@ It is a Node.js (Express 5) service on one PostgreSQL 16 database. No Docker, no
 
 ## Where things stand
 
-The work follows the brief's three-day plan: get one table all the way through, fully tested, before widening.
+The work followed the brief's three-day plan: get one table all the way through, fully tested, then widen.
 
 | Day | Scope | Status |
 |---|---|---|
-| **1** | Read the API and seed data. Design version and clean-table storage. Migrations. Checking rules as pure functions with unit tests. | ✅ **Done.** Every wrong suggestion in `suggestions/` is caught by a unit test (`test/unit/seed-suggestions.test.js`). |
-| 2 | Endpoints for suggestions, approvals, versions, builds, jobs and rows. What changed between versions. Green Valley attendance at full size in under 60 s. | Next |
-| 3 (am) | Join checks, rejected values, tenant isolation across all routes, errors and logging, hostile column names end to end. | Planned |
-| 3 (pm) | README, ADR, PR description; bonus activate and rollback. | ADR and README done early |
+| **1** | Read the API and seed data. Design version and clean-table storage. Migrations. Checking rules as pure functions with unit tests. | ✅ Done. Every wrong suggestion in `suggestions/` is caught by a unit test. |
+| **2** | Endpoints for suggestions, approvals, versions, builds, jobs and rows. What changed between versions. Green Valley attendance at full size in under 60 s. | ✅ Done. Attendance (250,000 rows) builds in **about 6 s**; checking it takes under 1 s. |
+| **3 (am)** | Join checks, rejected values, tenant isolation across all routes, errors and logging, hostile column names end to end. | ✅ Done, each with database tests over real HTTP. |
+| **3 (pm)** | README, ADR, PR description; bonus activate and rollback. | ✅ Done, bonus included. PR description: [docs/pull-request.md](docs/pull-request.md). |
 
-What already runs on Day 1:
-- `make setup migrate seed run` starts the service.
-- `/healthz` works.
-- The tenant boundary works: 401 without a valid key, 404 for another group's path, errors as `application/problem+json`, JSON logs with a request id.
-- The API endpoints themselves arrive on Day 2. Until then `make test-public` passes 3 of 22 (the tenant tests); 2 are skipped until term 2 data is loaded.
+**Test results** (fresh database, `make migrate seed`, then `make test`):
+
+| Suite | Result |
+|---|---|
+| `make test-unit` | 104 passed |
+| `make test-db` | 53 passed (API end to end, casting parity, schema, tenant scope) |
+| `make test-public`, term 1 | 20 passed, 2 skipped (the term 2 tests) |
+| `make test-public` after `make seed-term2` | 10 passed, 12 skipped (the term 1 tests); the same again on a second run |
 
 ---
 
@@ -157,6 +160,7 @@ The npm scripts behind them: `npm run migrate`, `npm run migrate:down`, `npm run
 | `HOST` | no | `0.0.0.0` | Service |
 | `LOG_LEVEL` | no | `info` | Service (`trace` … `silent`) |
 | `DB_POOL_SIZE` | no | `10` | Service |
+| `BUILD_WORKERS` | no | `2` | Service: builds run at the same time in this process |
 
 `.env` is git-ignored. No secrets are committed; the API keys in `seed/tenants.json` are the starter kit's test keys.
 
@@ -186,7 +190,10 @@ npm run migrate:create -- add-thing  # new file: migrations/<timestamp>_add-thin
 | `build_jobs` | The build queue (`FOR UPDATE SKIP LOCKED`), with status and row counts. |
 | `clean_builds` | The completed build that readers of each version see. `CHECK (rows_received = rows_loaded + rows_rejected)`. |
 | `rejected_values` | Every value that couldn't be loaded, per build, indexed for keyset paging. |
-| `clean.ct_<id>` | One typed clean table per version, created by builds (Day 2). Columns are named by `meaning`. |
+| `activations` | (Bonus) Activation history: a stack, so rollback returns to the version active before. |
+| `ss_trim`, `ss_value`, `ss_cast_*` | SQL functions: the casting rules, used by builds. `test/db/casting-parity.test.js` keeps them identical to `src/rules/casting.js`. |
+| `clean.ct_<id>` | One typed clean table per version, written by builds. Columns are named by `meaning`. |
+| `clean.active_<dataset id>` | (Bonus) A view over the active version's table, switched in the same transaction as the pointer. |
 
 ```sql
 -- Look around after `make seed`
@@ -229,7 +236,10 @@ Public test cycle: load term 1, run the tests, `make seed-term2`, run them again
 |---|---|---|---|
 | Unit | `test/unit/` | nothing | Every checking rule, including the cases that should fail: casting, the 0.1% limit, leading zeros, dates and ambiguity, empty values, IDs, decisions, fingerprints, change types, joins, hostile identifiers |
 | Seed data | `test/unit/seed-suggestions.test.js` | nothing (reads `seed/*.sql.gz` directly) | Each real AI suggestion, with the exact numbers, the human fixes that make it pass, and the term 1 → term 2 changes |
-| Database | `test/db/` | `TEST_DATABASE_URL` | Migrations up/down/up on an empty database; version immutability; numbering uniqueness; row-count constraints; API key hashing; the tenant boundary over real HTTP |
+| Build SQL | `test/unit/build-plan.test.js` | nothing | The generated build SQL never contains a source name, marker or format; parameters are numbered with no gaps |
+| Database | `test/db/schema.test.js`, `tenant-scope.test.js` | `TEST_DATABASE_URL` | Migrations up/down/up on an empty database; version immutability; numbering uniqueness; row-count constraints; API key hashing; the tenant boundary |
+| Casting parity | `test/db/casting-parity.test.js` | `TEST_DATABASE_URL` | The same values through the JS rules and the SQL functions: signs, BIGINT limits, non-ASCII digits, every date format, leap years, Unicode whitespace |
+| API end to end | `test/db/api.test.js` | `TEST_DATABASE_URL` | Every endpoint over real HTTP: decisions and 422s, approvals (409 and accepted judgement checks), concurrent numbering, builds (every reason, rebuilds, concurrent builds), exact typed rows, paging, joins, tenant isolation on all 12 routes, hostile names end to end, activate/rollback, stale job recovery |
 | Public | `tests/public/` | running service + `DATABASE_URL` | The starter's 22 HTTP tests (unchanged) |
 
 ```bash
@@ -256,10 +266,24 @@ node --test --test-name-pattern="leading zeros" "test/unit/**/*.test.js"   # by 
 │   ├── logger.js               pino JSON logs, API key redacted
 │   ├── http/
 │   │   ├── middleware.js       request id + logger, tenant scope (the ONE place), error handler
+│   │   ├── routes.js           the 12 API routes: parse, call a service, send
+│   │   ├── validate.js         zod schemas for bodies; path and query parsers (422 / 404)
+│   │   ├── cursor.js           opaque keyset cursors
 │   │   └── problem.js          application/problem+json errors
+│   ├── services/               orchestration and transactions
+│   │   ├── suggestions.js      check, decide, approve; versions numbered under the dataset lock
+│   │   ├── builds.js           one-transaction build + swap; jobs
+│   │   ├── reads.js            versions, rows, rejected; which build a reader sees
+│   │   ├── joins.js            join statistics in SQL, decision by rules/joins.js
+│   │   └── activation.js       (bonus) activate with safety checks, rollback
+│   ├── build/plan.js           PURE: a saved design → the build's SQL text + parameters
+│   ├── jobs/runner.js          in-process workers for the PostgreSQL job queue
 │   ├── db/
 │   │   ├── pool.js             pg pool, type parsers, withTransaction()
-│   │   └── apiKeys.js          key hashing and lookup
+│   │   ├── apiKeys.js          key hashing and lookup
+│   │   ├── raw.js              reading raw_records
+│   │   ├── registry.js         datasets, versions, suggestions
+│   │   └── jobs.js             build_jobs queue, clean_builds
 │   └── rules/                  PURE functions, no I/O: the heart of the service
 │       ├── casting.js          text → integer / decimal / boolean / date, leading zeros, ambiguity
 │       ├── values.js           reading a column from a raw row; what "empty" means
@@ -282,7 +306,7 @@ node --test --test-name-pattern="leading zeros" "test/unit/**/*.test.js"   # by 
     └── design-notes.md            every option we weighed, and why
 ```
 
-**Layers:** `http` (Express) → `services` (Day 2: orchestration and transactions) → `db` repositories (SQL), with `rules` called from services. Rules never import anything from `http` or `db`.
+**Layers:** `http` (Express) → `services` (orchestration and transactions) → `db` repositories (SQL), with `rules` and `build/plan.js` (both pure) called from services. Rules never import anything from `http` or `db`.
 
 ---
 
@@ -296,12 +320,56 @@ raw_records ──► POST /suggestions ──► rules.runChecks() ──► de
                         ▼                 rejected                               ▼
           dataset_versions (v1, v2, …; immutable; numbered under a row lock; deduped by fingerprint)
                         │
-              POST /builds ──► build_jobs (queue) ──► worker: INSERT … SELECT into clean.ct_<id>_staging
-                                                              │  + rejected_values for this job
-                                                              ▼
-                                         one transaction: swap staging in, point clean_builds at the job
+              POST /builds ──► 202 + job_id ──► build_jobs (queue, SKIP LOCKED) ──► worker, ONE transaction:
+                                                     1. cast every raw row in SQL (ss_cast_*) into a temp table
+                                                     2. rejected_values: cannot_convert, empty_not_allowed, duplicate_id
+                                                     3. the rest into clean.ct_<id>_staging, then swap it in
+                                                     4. clean_builds → this job (old rejected values deleted)
                         │
        GET /rows, GET /rejected, POST /joins/check  (always scoped to req.tenantId)
+                        │
+       (bonus) POST /versions/{v}/activate ──► build if needed, compare with the active version,
+                                               switch pointer + clean.active_<id> view in one transaction
+```
+
+Readers never see a half-built table: until the build's transaction commits they see the previous build (or `409 not_built`), and a failed build changes nothing.
+
+### The API
+
+All paths are under `/v1/tenants/{tenant}` and need `X-Api-Key`. The full contract is [openapi.yaml](openapi.yaml).
+
+| Method and path | What it does | Main errors |
+|---|---|---|
+| `POST /suggestions` | Check a design against the raw rows → `approved` (saved as a version at once), `needs_review` or `rejected` | 404 no raw rows; 422 invalid |
+| `GET /suggestions/{id}` | The suggestion and its latest check result | 404 |
+| `POST /suggestions/{id}/approve` | A person's overrides, re-checked; data checks must pass, judgement checks are accepted | 409 data checks fail (`result` in the problem) or already approved; 422 |
+| `GET /datasets/{ds}/versions` | Saved versions, oldest first | 404 |
+| `GET /datasets/{ds}/versions/{v}` | One version's design | 404 |
+| `POST /datasets/{ds}/builds` | `{version}` → `202 {job_id}`; builds in the background | 404; 422 |
+| `GET /jobs/{id}` | Status and row counts | 404 |
+| `GET /datasets/{ds}/rows` | Typed clean rows, keyset-paged (`limit` ≤ 1000, `cursor`), `?version=` optional | 409 `not_built`; 422 bad paging values |
+| `GET /datasets/{ds}/rejected?version=` | Every value that could not be loaded, keyset-paged | 409 `not_built`; 422 |
+| `POST /joins/check` | Join statistics and a safe/unsafe decision | 409 a side not built; 422 column/type |
+| `POST /datasets/{ds}/versions/{v}/activate` | (Bonus) switch readers to `v` after the safety checks | 409 `activation_refused`, `build_failed` |
+| `POST /datasets/{ds}/versions/{v}/rollback` | (Bonus) switch back to the version active before `v` | 409 `not_active`, `nothing_to_roll_back_to` |
+
+A walk through Green Valley attendance (after `make seed run`):
+
+```bash
+GV_KEY=$(node -p 'Object.keys(require("./seed/tenants.json")).find(k => require("./seed/tenants.json")[k] === "green_valley")')
+API=localhost:8000/v1/tenants/green_valley
+H=(-H "X-Api-Key: $GV_KEY" -H 'Content-Type: application/json')
+
+curl -s "${H[@]}" -d @suggestions/term_1/green_valley_attendance.json $API/suggestions | jq '{decision, version, change_type}'
+# {"decision":"approved","version":1,"change_type":"first_version"}   (125 bad dates of 250,000: within 0.1%)
+# (sent again: same version, change_type null, because the design is identical to the latest)
+
+JOB=$(curl -s "${H[@]}" -d '{"version":1}' $API/datasets/attendance/builds | jq -r .job_id)
+curl -s "${H[@]}" $API/jobs/$JOB
+# {"status":"succeeded","rows_received":250000,"rows_loaded":249875,"rows_rejected":125,...}
+
+curl -s "${H[@]}" "$API/datasets/attendance/rows?limit=2" | jq .
+curl -s "${H[@]}" "$API/datasets/attendance/rejected?version=1&limit=2" | jq .items
 ```
 
 ### The rules, and where they live
@@ -318,11 +386,15 @@ raw_records ──► POST /suggestions ──► rules.runChecks() ──► de
 | 8. Same design twice → no new version | `design.fingerprint` | `design.test.js` "rule 8" |
 | 9. What changed: first_version, column_added, type_widened, column_renamed, column_removed (or other) | `design.diffDesigns` | `design.test.js` "rule 9 and 10" |
 | 10. Removing a required column, or changing the ID, needs a person | `design.diffDesigns` → `needsPerson` | same |
-| 11. rows received = loaded + rejected | `CHECK` constraints on `build_jobs`, `clean_builds` | `schema.test.js` "rule 11" |
-| 15–16. Joins decided from data; double counting never safe | `joins.judgeJoin` | `joins.test.js` |
-| 17. Another group's data → 404, never 403 | `http/middleware.tenantScope` | `test/db/tenant-scope.test.js` |
+| 11. rows received = loaded + rejected | `CHECK` constraints on `build_jobs`, `clean_builds`; the build also re-counts distinct rejected rows before it swaps | `schema.test.js` "rule 11", `api.test.js` "builds" |
+| 12. Bad values: reject the row and record every value (`cannot_convert`, `empty_not_allowed`, `duplicate_id`, first row keeps the ID) | `build/plan.js`, SQL `ss_cast_*` | `build-plan.test.js`, `api.test.js` "rejected values", `casting-parity.test.js` |
+| 13. Rebuilds replace, never duplicate; readers see the previous build meanwhile | `services/builds.js` (one transaction, advisory lock per version, swap) | `api.test.js` "building again", "two builds at once" |
+| 14. Rows typed and exact, ordered by source_file, source_row, keyset-paged | `services/reads.js` (`json_build_object` in SQL, so numbers never pass through a float) | `api.test.js` "rows are typed", public `test_rows_are_typed_and_paged` |
+| 15–16. Joins decided from data; double counting never safe | `joins.judgeJoin`; statistics in SQL (`services/joins.js`) | `joins.test.js`, `api.test.js` "joins" |
+| 17. Another group's data → 404, never 403 | `http/middleware.tenantScope`; every query also filters by `req.tenantId` | `tenant-scope.test.js`, `api.test.js` "tenant isolation on every route" (all 12 routes) |
 | 18. Errors as problem+json | `http/problem.js`, `errorHandler` | `tenant-scope.test.js` |
-| Hostile names | `rules/identifiers.js`, `values.js` (`Object.hasOwn`) | `identifiers.test.js`, `checks.test.js` |
+| Hostile names | `rules/identifiers.js`, `values.js`, `build/plan.js` (names only as `$n`), `db/raw.js` (`Object.fromEntries`) | `identifiers.test.js`, `build-plan.test.js`, `api.test.js` "hostile column names, end to end" |
+| Bonus: activate and roll back | `services/activation.js`, `activations` table, `clean.active_<id>` view | `api.test.js` "bonus" |
 
 ---
 
