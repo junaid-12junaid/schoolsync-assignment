@@ -1,0 +1,27 @@
+{
+  "name": "schoolsync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SchoolSync schema registry and clean-table service",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node-pg-migrate up --migrations-dir migrations --migration-file-language sql --database-url-var DATABASE_URL --check-order",
+    "migrate:down": "node-pg-migrate down --migrations-dir migrations --migration-file-language sql --database-url-var DATABASE_URL",
+    "migrate:create": "node-pg-migrate create --migrations-dir migrations --migration-file-language sql",
+    "test": "node --test \"test/unit/**/*.test.js\"",
+    "test:unit": "node --test \"test/unit/**/*.test.js\"",
+    "test:db": "node --test --test-concurrency=1 \"test/db/**/*.test.js\"",
+    "analyze:seed": "node scripts/analyze-seed.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "node-pg-migrate": "^9.0.1",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  }
+}
